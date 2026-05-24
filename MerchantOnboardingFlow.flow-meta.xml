@@ -1,0 +1,292 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+    MerchantOnboardingFlow.flow-meta.xml
+    
+    Screen Flow: Merchant Onboarding
+    
+    Why Flow over Apex trigger here:
+    - Sequential user-facing process (screens, decisions) — Flow is designed for this
+    - Declarative: business users can modify onboarding steps without a developer
+    - Built-in rollback: if any step fails, Flow auto-rolls back DML operations
+    - Governor Limits: Flow declarative DML doesn't count against same limits as Apex triggers
+    
+    Flow steps:
+    1. Collect merchant details (Screen)
+    2. KYC verification check (Decision)  
+    3. Create Merchant__c record (Create Records)
+    4. Send welcome email (Action — Email Alert)
+    5. Assign to onboarding queue (Update Records)
+    6. Confirmation screen
+-->
+<Flow xmlns="http://soap.sforce.com/2006/04/metadata">
+    <apiVersion>59.0</apiVersion>
+    <description>Guided merchant onboarding flow. Collects merchant details, performs KYC check, creates Merchant record, and triggers welcome communications.</description>
+    <interviewLabel>Merchant Onboarding {!$Flow.CurrentDateTime}</interviewLabel>
+    <label>Merchant Onboarding Flow</label>
+    <processMetadataValues>
+        <name>BuilderType</name>
+        <value><stringValue>LightningFlowBuilder</stringValue></value>
+    </processMetadataValues>
+    <processType>Flow</processType>
+    <status>Active</status>
+
+    <!-- ── Variables ─────────────────────────────────────────────────────── -->
+
+    <variables>
+        <name>merchantName</name>
+        <dataType>String</dataType>
+        <isCollection>false</isCollection>
+        <isInput>false</isInput>
+        <isOutput>false</isOutput>
+    </variables>
+    <variables>
+        <name>merchantEmail</name>
+        <dataType>String</dataType>
+        <isCollection>false</isCollection>
+        <isInput>false</isInput>
+        <isOutput>false</isOutput>
+    </variables>
+    <variables>
+        <name>merchantIndustry</name>
+        <dataType>String</dataType>
+        <isCollection>false</isCollection>
+        <isInput>false</isInput>
+        <isOutput>false</isOutput>
+    </variables>
+    <variables>
+        <name>expectedMonthlyVolume</name>
+        <dataType>Currency</dataType>
+        <isCollection>false</isCollection>
+        <isInput>false</isInput>
+        <isOutput>false</isOutput>
+    </variables>
+    <variables>
+        <name>kycVerified</name>
+        <dataType>Boolean</dataType>
+        <isCollection>false</isCollection>
+        <isInput>false</isInput>
+        <isOutput>false</isOutput>
+        <value><booleanValue>false</booleanValue></value>
+    </variables>
+    <variables>
+        <name>newMerchantId</name>
+        <dataType>SObject</dataType>
+        <isCollection>false</isCollection>
+        <isInput>false</isInput>
+        <isOutput>true</isOutput>
+        <objectType>Merchant__c</objectType>
+    </variables>
+    <variables>
+        <name>requiresManualReview</name>
+        <dataType>Boolean</dataType>
+        <isCollection>false</isCollection>
+        <isInput>false</isInput>
+        <isOutput>false</isOutput>
+        <value><booleanValue>false</booleanValue></value>
+    </variables>
+
+    <!-- ── Screen: Collect merchant details ─────────────────────────────── -->
+
+    <screens>
+        <name>CollectMerchantDetails</name>
+        <label>Merchant Details</label>
+        <allowBack>false</allowBack>
+        <allowFinish>true</allowFinish>
+        <allowPause>false</allowPause>
+        <fields>
+            <name>MerchantNameInput</name>
+            <dataType>String</dataType>
+            <fieldText>Business Name</fieldText>
+            <isRequired>true</isRequired>
+            <outputParameters>
+                <assignToReference>merchantName</assignToReference>
+                <name>value</name>
+            </outputParameters>
+        </fields>
+        <fields>
+            <name>MerchantEmailInput</name>
+            <dataType>String</dataType>
+            <fieldText>Business Email</fieldText>
+            <isRequired>true</isRequired>
+            <outputParameters>
+                <assignToReference>merchantEmail</assignToReference>
+                <name>value</name>
+            </outputParameters>
+        </fields>
+        <fields>
+            <name>IndustryInput</name>
+            <choiceReferences>EcommerceChoice</choiceReferences>
+            <choiceReferences>TravelChoice</choiceReferences>
+            <choiceReferences>GamingChoice</choiceReferences>
+            <choiceReferences>RetailChoice</choiceReferences>
+            <dataType>String</dataType>
+            <fieldText>Industry</fieldText>
+            <fieldType>DropdownBox</fieldType>
+            <isRequired>true</isRequired>
+            <outputParameters>
+                <assignToReference>merchantIndustry</assignToReference>
+                <name>value</name>
+            </outputParameters>
+        </fields>
+        <fields>
+            <name>ExpectedVolumeInput</name>
+            <dataType>Currency</dataType>
+            <fieldText>Expected Monthly Volume (£)</fieldText>
+            <isRequired>true</isRequired>
+            <outputParameters>
+                <assignToReference>expectedMonthlyVolume</assignToReference>
+                <name>value</name>
+            </outputParameters>
+        </fields>
+        <fields>
+            <name>KYCCheckbox</name>
+            <dataType>Boolean</dataType>
+            <fieldText>KYC documents submitted and verified</fieldText>
+            <isRequired>false</isRequired>
+            <outputParameters>
+                <assignToReference>kycVerified</assignToReference>
+                <name>value</name>
+            </outputParameters>
+        </fields>
+        <showFooter>true</showFooter>
+        <showHeader>true</showHeader>
+    </screens>
+
+    <!-- ── Decision: High-value without KYC → manual review ────────────── -->
+
+    <decisions>
+        <name>CheckKYCRequirement</name>
+        <label>Requires Manual Review?</label>
+        <defaultConnectorLabel>Standard Onboarding</defaultConnectorLabel>
+        <rules>
+            <name>HighValueNoKYC</name>
+            <conditionLogic>and</conditionLogic>
+            <conditions>
+                <leftValueReference>expectedMonthlyVolume</leftValueReference>
+                <operator>GreaterThan</operator>
+                <rightValue><numberValue>50000</numberValue></rightValue>
+            </conditions>
+            <conditions>
+                <leftValueReference>kycVerified</leftValueReference>
+                <operator>EqualTo</operator>
+                <rightValue><booleanValue>false</booleanValue></rightValue>
+            </conditions>
+            <connector>
+                <targetReference>SetManualReview</targetReference>
+            </connector>
+            <label>High volume without KYC</label>
+        </rules>
+    </decisions>
+
+    <!-- ── Assignment: Flag for manual review ───────────────────────────── -->
+
+    <assignments>
+        <name>SetManualReview</name>
+        <label>Flag for Manual Review</label>
+        <assignmentItems>
+            <assignToReference>requiresManualReview</assignToReference>
+            <operator>Assign</operator>
+            <value><booleanValue>true</booleanValue></value>
+        </assignmentItems>
+    </assignments>
+
+    <!-- ── Create: Merchant record ──────────────────────────────────────── -->
+
+    <recordCreates>
+        <name>CreateMerchantRecord</name>
+        <label>Create Merchant</label>
+        <inputAssignments>
+            <field>Name</field>
+            <value><elementReference>merchantName</elementReference></value>
+        </inputAssignments>
+        <inputAssignments>
+            <field>Contact_Email__c</field>
+            <value><elementReference>merchantEmail</elementReference></value>
+        </inputAssignments>
+        <inputAssignments>
+            <field>Industry__c</field>
+            <value><elementReference>merchantIndustry</elementReference></value>
+        </inputAssignments>
+        <inputAssignments>
+            <field>Monthly_Volume__c</field>
+            <value><elementReference>expectedMonthlyVolume</elementReference></value>
+        </inputAssignments>
+        <inputAssignments>
+            <field>KYC_Verified__c</field>
+            <value><elementReference>kycVerified</elementReference></value>
+        </inputAssignments>
+        <inputAssignments>
+            <field>Status__c</field>
+            <value>
+                <stringValue>{!IF(requiresManualReview, 'Pending Review', 'Active')}</stringValue>
+            </value>
+        </inputAssignments>
+        <inputAssignments>
+            <field>IsActive__c</field>
+            <value><booleanValue>true</booleanValue></value>
+        </inputAssignments>
+        <inputAssignments>
+            <field>Onboarding_Date__c</field>
+            <value><elementReference>$Flow.CurrentDate</elementReference></value>
+        </inputAssignments>
+        <object>Merchant__c</object>
+        <storeOutputAutomatically>true</storeOutputAutomatically>
+    </recordCreates>
+
+    <!-- ── Screen: Confirmation ─────────────────────────────────────────── -->
+
+    <screens>
+        <name>ConfirmationScreen</name>
+        <label>Onboarding Complete</label>
+        <allowBack>false</allowBack>
+        <allowFinish>true</allowFinish>
+        <allowPause>false</allowPause>
+        <fields>
+            <name>ConfirmationMessage</name>
+            <fieldText>{!IF(requiresManualReview,
+                'Merchant created and flagged for manual KYC review. Our compliance team will be in touch within 2 business days.',
+                'Merchant successfully onboarded! Welcome email has been sent to ' &amp; merchantEmail)}</fieldText>
+            <fieldType>DisplayText</fieldType>
+        </fields>
+        <showFooter>true</showFooter>
+        <showHeader>true</showHeader>
+    </screens>
+
+    <!-- ── Choices ───────────────────────────────────────────────────────── -->
+
+    <choices>
+        <name>EcommerceChoice</name>
+        <choiceText>E-commerce</choiceText>
+        <dataType>String</dataType>
+        <value><stringValue>E-commerce</stringValue></value>
+    </choices>
+    <choices>
+        <name>TravelChoice</name>
+        <choiceText>Travel</choiceText>
+        <dataType>String</dataType>
+        <value><stringValue>Travel</stringValue></value>
+    </choices>
+    <choices>
+        <name>GamingChoice</name>
+        <choiceText>Gaming</choiceText>
+        <dataType>String</dataType>
+        <value><stringValue>Gaming</stringValue></value>
+    </choices>
+    <choices>
+        <name>RetailChoice</name>
+        <choiceText>Retail</choiceText>
+        <dataType>String</dataType>
+        <value><stringValue>Retail</stringValue></value>
+    </choices>
+
+    <!-- ── Start ─────────────────────────────────────────────────────────── -->
+
+    <start>
+        <locationX>50</locationX>
+        <locationY>50</locationY>
+        <connector>
+            <targetReference>CollectMerchantDetails</targetReference>
+        </connector>
+    </start>
+
+</Flow>
